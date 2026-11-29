@@ -17,15 +17,42 @@
                 src="paths_ball_logo-v3.svg"
                 alt="Pathball"
             >
-            <p class="subtitle">Choose your game mode</p>
+            <p class="subtitle">Choose how you want to play</p>
 
-            <div class="buttons">
-                <button onclick="location.href='friend.html'">Play vs friend</button>
-                <button onclick="location.href='bot.html'">Play vs bot</button>
-                <button onclick="location.href='online.html'">Play online</button>
+            <div class="gameModes">
+                <section class="gameMode">
+                    <h2>Play locally</h2>
+                    <p>Play with a friend on the same phone or challenge a bot.</p>
+                    <div class="buttons">
+                        <button onclick="location.href='friend.html'">Play with a friend</button>
+                        <button onclick="location.href='bot.html'">Play vs bot</button>
+                    </div>
+                </section>
+
+                <section class="gameMode">
+                    <h2>Play online</h2>
+                    <p>Find a match or create or join a private room.</p>
+                    <div class="buttons">
+                        <button onclick="location.href='online.html'">Choose online mode</button>
+                    </div>
+                </section>
+
+                <section class="gameMode">
+                    <h2>Tutorial</h2>
+                    <p>Learn how to play Pathball.</p>
+                    <div class="buttons">
+                        <button class="tutorialButton" onclick="document.getElementById('tutorialDialog').showModal()">Open tutorial</button>
+                    </div>
+                </section>
             </div>
         </div>
     </div>
+
+    <dialog id="tutorialDialog" class="tutorialDialog" aria-labelledby="tutorialTitle">
+        <p class="eyebrow">TUTORIAL</p>
+        <h2 id="tutorialTitle">Tutorial is coming soon</h2>
+        <button class="backButton" onclick="document.getElementById('tutorialDialog').close()">Close</button>
+    </dialog>
 
 </body>
 </html>
