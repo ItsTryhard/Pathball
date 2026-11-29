@@ -76,6 +76,8 @@
                 ball: { x: ball.x, y: ball.y },
                 lines: lines.map(l => ({ x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2 })),
                 currentPlayer: currentPlayer,
+                mode: gameMode,                 // tryb gry: normal, double, wide albo wrap
+                turnMoves: turnMoves,           // ile zwykłych ruchów tura już ma (tryb "double")
                 player: this.player,
                 timeLimit: this.timeLimit,
                 tolerance: this.tolerance,

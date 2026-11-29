@@ -325,8 +325,8 @@ function loadGame() {
 function initializeGame() {
     if (loadGame()) return;
 
-    if (isFriendGame()) {
-        // Nowa gra z przyjacielem: najpierw wybór trybu
+    if (isFriendGame() || window.bot) {
+        // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
         updateActionButton();
         draw();
         chooseGameMode(false, newGame);
@@ -375,6 +375,8 @@ function chooseGameMode(canCancel, onChosen) {
 
         showModeSelect({
             current: gameMode,
+            // bot zna zwykłe zasady, 2 ruchy z rzędu, szerokie bramki i wrap-around (nie zna trybu 4 graczy)
+            modes: window.bot ? ["normal", "double", "wide", "wrap"] : undefined,
             cancelLabel: canCancel ? "Cancel" : undefined,
             onCancel: canCancel ? () => {} : undefined,
             onChoose: id => {
@@ -451,7 +453,8 @@ function restartClick() {
         }
     } else if (window.bot && window.bot.active) {
         if (confirm("Surrender? The bot will win.")) {
-            endGameDialog(window.bot.player, "You surrendered. The bot wins!", newGame);
+            // po poddaniu się Rematch zaczyna nową grę, więc można znowu wybrać tryb
+            endGameDialog(window.bot.player, "You surrendered. The bot wins!", () => chooseGameMode(false, newGame));
         }
     } else {
         // gra z przyjacielem: przy nowej grze można zmienić tryb

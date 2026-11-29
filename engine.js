@@ -1,61 +1,91 @@
 // engine.js - Web Worker: silnik bota (przeszukiwanie + sieć neuronowa) i trening przez self-play.
 // Używany przez bot.js (gra z botem) i train.html (trening).
+// Obsługiwane tryby gry: "normal", "double" (2 ruchy z rzędu), "wide" (szerokie bramki), "wrap" (boczne linie
+// przenoszą piłkę na drugą stronę). Sieć neuronowa i trening dotyczą tylko trybu "normal".
 // UWAGA: stałe i funkcje geometrii boiska poniżej muszą zgadzać się z script.js.
 
 const COLS = 9;
 const ROWS = 11;
-const GOAL_LEFT = 3;
-const GOAL_RIGHT = 5;
+let GOAL_LEFT = 3;     // zmieniane przez setEngineMode() ("wide": 0 i COLS - 1)
+let GOAL_RIGHT = 5;
 const GOAL_DEPTH = 1;
 const TOP_GOAL_Y = -GOAL_DEPTH;
 const BOTTOM_GOAL_Y = ROWS - 1 + GOAL_DEPTH;
 
+// Zmienne używane przez funkcje geometrii skopiowane ze script.js (silnik grają tylko dwie osoby)
+let gameMode = "normal";
+const playerCount = 2;
+const GOAL_TOP = 3;
+const GOAL_BOTTOM = 5;
+const LEFT_GOAL_X = -GOAL_DEPTH;
+const RIGHT_GOAL_X = COLS - 1 + GOAL_DEPTH;
+
+function sideOwner(side) {
+    if (side === "bottom") return 1;
+    if (side === "left") return 2;
+    if (side === "top") return playerCount === 4 ? 3 : 2;
+    return 4;
+}
+
+function goalOwnerAt(x, y) {
+    if (x > GOAL_LEFT && x < GOAL_RIGHT) {
+        if (y === TOP_GOAL_Y) return sideOwner("top");
+        if (y === BOTTOM_GOAL_Y) return sideOwner("bottom");
+    }
+
+    if (playerCount === 4 && y > GOAL_TOP && y < GOAL_BOTTOM) {
+        if (x === LEFT_GOAL_X) return sideOwner("left");
+        if (x === RIGHT_GOAL_X) return sideOwner("right");
+    }
+
+    return 0;
+}
+
 function isGoalPosition(x, y) {
-    return (
-        x > GOAL_LEFT &&
-        x < GOAL_RIGHT &&
-        (y === TOP_GOAL_Y || y === BOTTOM_GOAL_Y)
-    );
+    return goalOwnerAt(x, y) !== 0;
 }
 
 function isGoalBackCorner(x, y) {
-    return (
+    if (
         (y === TOP_GOAL_Y || y === BOTTOM_GOAL_Y) &&
         (x === GOAL_LEFT || x === GOAL_RIGHT)
-    );
-}
-
-function isInsideFieldOrGoal(x, y) {
-    if (x < 0 || x >= COLS) return false;
-
-    if (y >= 0 && y < ROWS) return true;
-
-    // Top goal
-    if (
-        y >= TOP_GOAL_Y &&
-        y < 0 &&
-        x >= GOAL_LEFT &&
-        x <= GOAL_RIGHT
     ) {
         return true;
     }
 
-    // Bottom goal
-    if (
-        y > ROWS - 1 &&
-        y <= BOTTOM_GOAL_Y &&
-        x >= GOAL_LEFT &&
-        x <= GOAL_RIGHT
-    ) {
-        return true;
+    return (
+        playerCount === 4 &&
+        (x === LEFT_GOAL_X || x === RIGHT_GOAL_X) &&
+        (y === GOAL_TOP || y === GOAL_BOTTOM)
+    );
+}
+
+function isInsideFieldOrGoal(x, y) {
+    // The field itself
+    if (x >= 0 && x < COLS && y >= 0 && y < ROWS) return true;
+
+    // Top goal and bottom goal
+    if (x >= GOAL_LEFT && x <= GOAL_RIGHT) {
+        if (y >= TOP_GOAL_Y && y < 0) return true;
+        if (y > ROWS - 1 && y <= BOTTOM_GOAL_Y) return true;
+    }
+
+    // Left goal and right goal (4 players)
+    if (playerCount === 4 && y >= GOAL_TOP && y <= GOAL_BOTTOM) {
+        if (x >= LEFT_GOAL_X && x < 0) return true;
+        if (x > COLS - 1 && x <= RIGHT_GOAL_X) return true;
     }
 
     return false;
 }
 
 function isWallPosition(x, y) {
-    // Left and right field walls
-    if (x === 0 || x === COLS - 1) return true;
+    // Left and right field walls (in the 4-player mode with an opening for the side goals)
+    // (tryb "wrap": boczne linie nie są ścianami, tylko przejściami na drugą stronę)
+    if ((x === 0 || x === COLS - 1) && gameMode !== "wrap") {
+        if (playerCount === 4 && y > GOAL_TOP && y < GOAL_BOTTOM) return false;
+        return true;
+    }
 
     // Goal corners where the posts meet the field boundary
     if (
@@ -93,13 +123,24 @@ function isWallPosition(x, y) {
         return true;
     }
 
+    // Back walls of the side goals (4 players)
+    if (playerCount === 4 && (x === LEFT_GOAL_X || x === RIGHT_GOAL_X)) {
+        return true;
+    }
+
     return false;
 }
 
 function isAlongSameWall(oldX, oldY, x, y) {
-    // Left and right field walls
-    if (oldX === 0 && x === 0) return true;
-    if (oldX === COLS - 1 && x === COLS - 1) return true;
+    const four = playerCount === 4;
+    const inSideMouth = value => value >= GOAL_TOP && value <= GOAL_BOTTOM;
+    const insideSideGoalMouth = four && inSideMouth(oldY) && inSideMouth(y);
+
+    // Left and right field walls (moving along the open mouth of a side goal is allowed)
+    if (gameMode !== "wrap") {
+        if (oldX === 0 && x === 0 && !insideSideGoalMouth) return true;
+        if (oldX === COLS - 1 && x === COLS - 1 && !insideSideGoalMouth) return true;
+    }
 
     // Top field wall
     if (
@@ -153,6 +194,21 @@ function isAlongSameWall(oldX, oldY, x, y) {
         return true;
     }
 
+    // Side goals (4 players): posts and back walls
+    if (four) {
+        for (const post of [GOAL_TOP, GOAL_BOTTOM]) {
+            if (oldY === post && y === post && oldX <= 0 && x <= 0 && (oldX < 0 || x < 0)) return true;
+            if (oldY === post && y === post && oldX >= COLS - 1 && x >= COLS - 1 && (oldX > COLS - 1 || x > COLS - 1)) return true;
+        }
+
+        if (
+            (oldX === LEFT_GOAL_X && x === LEFT_GOAL_X) ||
+            (oldX === RIGHT_GOAL_X && x === RIGHT_GOAL_X)
+        ) {
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -166,44 +222,85 @@ const idx = (x, y) => (y + 1) * COLS + x;
 const gx = (COLS - 1) / 2;
 const START = idx(4, 5);
 
-// Tablice wyliczone raz na starcie
+// Tablice zależne od trybu gry (przeliczane w setEngineMode)
 const allowed = new Uint8Array(N * 8);     // czy ruch w kierunku d jest geometrycznie dozwolony
+const DEST = new Int16Array(N * 8).fill(-1);   // punkt docelowy ruchu (w trybie "wrap" ruch przez bok kończy się po drugiej stronie)
+const predV = new Int16Array(N * 8);       // ruchy prowadzące do punktu u: z jakiego punktu (predV) i w jakim kierunku (predD)
+const predD = new Int8Array(N * 8);
+const predCount = new Uint8Array(N);
 const wallPt = new Uint8Array(N);          // czy punkt leży na ścianie (odbicie)
 const goalPt = new Uint8Array(N);          // kto wygrywa po wejściu tu: 1 = górna bramka, 2 = dolna
 const evalT = { 1: new Float64Array(N), 2: new Float64Array(N) };   // stara ocena (linia prosta), też do sortowania ruchów
 const goalIdx = { 1: 0, 2: 0 };            // indeks punktu bramki: 1 = górna, 2 = dolna
+let movesPerTurn = 1;                      // 2 w trybie "double"
+let tablesBuilt = false;
 
-for (let y = TOP_GOAL_Y; y <= BOTTOM_GOAL_Y; y++) {
-    for (let x = 0; x < COLS; x++) {
-        if (!isInsideFieldOrGoal(x, y)) continue;
-        const i = idx(x, y);
+function buildTables() {
+    allowed.fill(0);
+    DEST.fill(-1);
+    predCount.fill(0);
+    wallPt.fill(0);
+    goalPt.fill(0);
 
-        wallPt[i] = isWallPosition(x, y) ? 1 : 0;
-        if (isGoalPosition(x, y)) {
-            goalPt[i] = y === TOP_GOAL_Y ? 1 : 2;
-            goalIdx[goalPt[i]] = i;
-        }
+    const wrap = gameMode === "wrap";
 
-        for (let d = 0; d < 8; d++) {
-            const nx = x + DIRS[d][0];
-            const ny = y + DIRS[d][1];
-            if (
-                isInsideFieldOrGoal(nx, ny) &&
-                !isGoalBackCorner(nx, ny) &&
-                !isAlongSameWall(x, y, nx, ny)
-            ) {
-                allowed[i * 8 + d] = 1;
+    for (let y = TOP_GOAL_Y; y <= BOTTOM_GOAL_Y; y++) {
+        for (let x = 0; x < COLS; x++) {
+            if (!isInsideFieldOrGoal(x, y)) continue;
+            const i = idx(x, y);
+
+            wallPt[i] = isWallPosition(x, y) ? 1 : 0;
+            if (isGoalPosition(x, y)) {
+                goalPt[i] = y === TOP_GOAL_Y ? 1 : 2;
+                goalIdx[goalPt[i]] = i;
             }
-        }
 
-        // Klasyczna ocena: odległość od własnej bramki minus odległość od bramki rywala.
-        // Gracz 1 broni dolnej bramki, a strzela w górną; gracz 2 odwrotnie.
-        const dTop = Math.hypot(x - gx, y - TOP_GOAL_Y);
-        const dBottom = Math.hypot(x - gx, y - BOTTOM_GOAL_Y);
-        evalT[1][i] = dBottom - dTop;
-        evalT[2][i] = dTop - dBottom;
+            for (let d = 0; d < 8; d++) {
+                let nx = x + DIRS[d][0];
+                const ny = y + DIRS[d][1];
+                if (wrap) nx = (nx + COLS) % COLS;     // z lewej krawędzi na prawą i odwrotnie
+
+                if (
+                    isInsideFieldOrGoal(nx, ny) &&
+                    !isGoalBackCorner(nx, ny) &&
+                    !isAlongSameWall(x, y, nx, ny)
+                ) {
+                    const u = idx(nx, ny);
+                    allowed[i * 8 + d] = 1;
+                    DEST[i * 8 + d] = u;
+                    predV[u * 8 + predCount[u]] = i;
+                    predD[u * 8 + predCount[u]] = d;
+                    predCount[u]++;
+                }
+            }
+
+            // Stara ocena: odległość od własnej bramki minus odległość od bramki rywala.
+            // Gracz 1 broni dolnej bramki, a strzela w górną; gracz 2 odwrotnie.
+            // Przy szerokich bramkach liczy się tylko odległość w pionie.
+            const dxGoal = gameMode === "wide" ? 0 : x - gx;
+            const dTop = Math.hypot(dxGoal, y - TOP_GOAL_Y);
+            const dBottom = Math.hypot(dxGoal, y - BOTTOM_GOAL_Y);
+            evalT[1][i] = dBottom - dTop;
+            evalT[2][i] = dTop - dBottom;
+        }
     }
+
+    tablesBuilt = true;
 }
+
+// Ustawia tryb gry (geometria + liczba ruchów w turze) i w razie zmiany przelicza tablice
+function setEngineMode(mode) {
+    const next = ["double", "wide", "wrap"].includes(mode) ? mode : "normal";
+    if (tablesBuilt && next === gameMode) return;
+
+    gameMode = next;
+    GOAL_LEFT = next === "wide" ? 0 : 3;
+    GOAL_RIGHT = next === "wide" ? COLS - 1 : 5;
+    movesPerTurn = next === "double" ? 2 : 1;
+    buildTables();
+}
+
+setEngineMode("normal");
 
 const used = new Uint8Array(N * 8);        // użyte krawędzie (zapisane z obu stron)
 const touched = new Uint8Array(N);         // ile użytych linii dotyka punktu
@@ -237,10 +334,10 @@ function bfs(src, dist) {
         const u = bfsQueue[head++];
         const du = dist[u] + 1;
 
-        for (let d = 0; d < 8; d++) {
-            const v = u - OFF[d];                      // punkt, z którego ruch w kierunku d prowadzi do u
-            if (v < 0 || v >= N) continue;
-            if (!allowed[v * 8 + d] || used[v * 8 + d]) continue;
+        for (let k = 0; k < predCount[u]; k++) {
+            const v = predV[u * 8 + k];                // punkt, z którego ruch w kierunku predD prowadzi do u
+            const d = predD[u * 8 + k];
+            if (used[v * 8 + d]) continue;
             if (dist[v] >= 0) continue;
             if (goalPt[v]) continue;                   // przez drugą bramkę nie da się przejść
             dist[v] = du;
@@ -337,7 +434,7 @@ function computeFeatures(pos, me, toMove) {
         if (allowed[b] && !used[b]) {
             free++;
             feat[5 + k] = 1;                                   // ruch w tym kierunku możliwy
-            const nb = pos + OFF[d];
+            const nb = DEST[pos * 8 + d];
             feat[13 + k] = (touched[nb] > 0 || wallPt[nb] === 1) ? 1 : 0;   // ruch zakończy się odbiciem
         } else {
             feat[5 + k] = 0;
@@ -401,7 +498,7 @@ function pathsEval(p, next) {
         let safe = 0;                              // wyjścia, które nie prowadzą w ślepy zaułek
         for (let d = 0; d < 8; d++) {
             if (!allowed[base + d] || used[base + d]) continue;
-            const dest = p + OFF[d];
+            const dest = DEST[p * 8 + d];
             if (goalPt[dest]) { safe++; continue; }
             const nb = dest * 8;
             const back = 7 - d;
@@ -429,7 +526,7 @@ function leafEval(dest, next) {
 // ===== Przeszukiwanie =====
 // Minimax z alfa-beta. Wynik zawsze z punktu widzenia botP.
 // Uwaga: po odbiciu ten sam gracz rusza się dalej, więc tury nie muszą się przeplatać.
-function search(pos, player, depth, alpha, beta) {
+function search(pos, player, tm, depth, alpha, beta) {
     if ((++nodes & 1023) === 0 && performance.now() > deadline) timedOut = true;
     if (timedOut) return 0;
 
@@ -442,7 +539,7 @@ function search(pos, player, depth, alpha, beta) {
     // Ruchy posortowane od najlepszego (klasyczna ocena) dla lepszych odcięć
     for (let d = 0; d < 8; d++) {
         if (!allowed[base + d] || used[base + d]) continue;
-        const dest = pos + OFF[d];
+        const dest = DEST[pos * 8 + d];
         const g = goalPt[dest];
         const s = g
             ? (g === player ? 1e6 : -1e6)
@@ -465,7 +562,7 @@ function search(pos, player, depth, alpha, beta) {
 
     for (let k = 0; k < n; k++) {
         const d = dirs[k];
-        const dest = pos + OFF[d];
+        const dest = DEST[pos * 8 + d];
         const g = goalPt[dest];
         let score;
 
@@ -473,7 +570,17 @@ function search(pos, player, depth, alpha, beta) {
             score = g === botP ? WIN + depth : -(WIN + depth);
         } else {
             const bounce = touched[dest] > 0 || wallPt[dest] === 1;
-            const next = bounce ? player : 3 - player;
+            // Odbicie zostawia turę; zwykły ruch liczy się do tury, która kończy się po movesPerTurn ruchach
+            let next = player;
+            let nextTm = tm;
+            if (!bounce) {
+                if (tm + 1 >= movesPerTurn) {
+                    next = 3 - player;
+                    nextTm = 0;
+                } else {
+                    nextTm = tm + 1;
+                }
+            }
 
             used[base + d] = 1;
             used[dest * 8 + 7 - d] = 1;
@@ -482,7 +589,7 @@ function search(pos, player, depth, alpha, beta) {
 
             score = depth === 1
                 ? leafEval(dest, next)
-                : search(dest, next, depth - 1, alpha, beta);
+                : search(dest, next, nextTm, depth - 1, alpha, beta);
 
             used[base + d] = 0;
             used[dest * 8 + 7 - d] = 0;
@@ -512,7 +619,9 @@ function loadState(lines) {
     for (const l of lines) {
         const a = idx(l.x1, l.y1);
         const b = idx(l.x2, l.y2);
-        const d = DIRS.findIndex(v => v[0] === l.x2 - l.x1 && v[1] === l.y2 - l.y1);
+        let d = 0;
+        while (d < 8 && DEST[a * 8 + d] !== b) d++;     // kierunek ruchu (także przez boczną krawędź w trybie "wrap")
+        if (d === 8) continue;
         used[a * 8 + d] = 1;
         used[b * 8 + 7 - d] = 1;
         touched[a]++;
@@ -530,12 +639,12 @@ function legalDirs(pos) {
 
 // Przeszukanie ruchów z korzenia na jednej głębokości.
 // Okno poszerzone o tolerancję daje dokładne oceny ruchów bliskich najlepszemu.
-function searchRoot(pos, player, depth, order, tol) {
+function searchRoot(pos, player, tm, depth, order, tol) {
     const results = [];
     let best = -Infinity;
 
     for (const d of order) {
-        const dest = pos + OFF[d];
+        const dest = DEST[pos * 8 + d];
         const g = goalPt[dest];
         let score;
 
@@ -543,7 +652,16 @@ function searchRoot(pos, player, depth, order, tol) {
             score = g === botP ? WIN + depth : -(WIN + depth);
         } else {
             const bounce = touched[dest] > 0 || wallPt[dest] === 1;
-            const next = bounce ? player : 3 - player;
+            let next = player;
+            let nextTm = tm;
+            if (!bounce) {
+                if (tm + 1 >= movesPerTurn) {
+                    next = 3 - player;
+                    nextTm = 0;
+                } else {
+                    nextTm = tm + 1;
+                }
+            }
 
             used[pos * 8 + d] = 1;
             used[dest * 8 + 7 - d] = 1;
@@ -552,7 +670,7 @@ function searchRoot(pos, player, depth, order, tol) {
 
             score = depth === 1
                 ? leafEval(dest, next)
-                : search(dest, next, depth - 1, best - tol, Infinity);
+                : search(dest, next, nextTm, depth - 1, best - tol, Infinity);
 
             used[pos * 8 + d] = 0;
             used[dest * 8 + 7 - d] = 0;
@@ -578,13 +696,13 @@ function pickRandom(r, tol) {
 // Iteracyjne pogłębianie: głębokość 1, 2, 3... aż skończy się czas.
 // Używamy wyniku ostatniej w pełni ukończonej głębokości. Zwraca kierunek ruchu (-1 = brak ruchów).
 // Przed wywołaniem trzeba ustawić botP, ev i useNN.
-function iterate(pos, player, timeMs, tolerance) {
+function iterate(pos, player, tm, timeMs, tolerance) {
     const tol = Math.max(tolerance, 1e-6);
     if (!useNN && classicMode === "paths") computePathFields();
 
     let order = legalDirs(pos);
     if (order.length === 0) return -1;
-    order.sort((a, b) => ev[pos + OFF[b]] - ev[pos + OFF[a]]);
+    order.sort((a, b) => ev[DEST[pos * 8 + b]] - ev[DEST[pos * 8 + a]]);
 
     nodes = 0;
     timedOut = false;
@@ -593,7 +711,7 @@ function iterate(pos, player, timeMs, tolerance) {
     lastDepth = 0;
 
     for (let depth = 1; depth <= MAX_DEPTH; depth++) {
-        const r = searchRoot(pos, player, depth, order, tol);
+        const r = searchRoot(pos, player, tm, depth, order, tol);
         if (!r) break;                      // ta głębokość nieukończona - zostaje poprzedni wynik
 
         chosen = pickRandom(r, tol);
@@ -609,21 +727,25 @@ function iterate(pos, player, timeMs, tolerance) {
 }
 
 function findBestMove(s) {
+    setEngineMode(s.mode);
     loadState(s.lines);
     botP = s.player;
     ev = evalT[botP];
-    useNN = Boolean(net) && s.useNN !== false;
+    useNN = Boolean(net) && s.useNN !== false && gameMode === "normal";   // sieć jest uczona tylko dla zwykłych zasad
     classicMode = s.classic || classicMode;
 
-    const d = iterate(idx(s.ball.x, s.ball.y), s.currentPlayer, s.timeLimit, s.tolerance);
+    const pos = idx(s.ball.x, s.ball.y);
+    const d = iterate(pos, s.currentPlayer, s.turnMoves || 0, s.timeLimit, s.tolerance);
     if (d < 0) return null;
-    return { x: s.ball.x + DIRS[d][0], y: s.ball.y + DIRS[d][1] };
+
+    const dest = DEST[pos * 8 + d];
+    return { x: dest % COLS, y: Math.floor(dest / COLS) - 1 };
 }
 
 // ===== Symulacja gier i trening (self-play) =====
 function step(st, d) {
     const pos = st.pos;
-    const dest = pos + OFF[d];
+    const dest = DEST[pos * 8 + d];
     const g = goalPt[dest];
     const bounce = touched[dest] > 0 || wallPt[dest] === 1;
 
@@ -649,8 +771,8 @@ function chooseMoveFixed(pos, player, depth, tol) {
     if (!useNN && classicMode === "paths") computePathFields();
 
     const order = legalDirs(pos);
-    order.sort((a, b) => ev[pos + OFF[b]] - ev[pos + OFF[a]]);
-    return pickRandom(searchRoot(pos, player, depth, order, tol), tol);
+    order.sort((a, b) => ev[DEST[pos * 8 + b]] - ev[DEST[pos * 8 + a]]);
+    return pickRandom(searchRoot(pos, player, 0, depth, order, tol), tol);
 }
 
 // opts: depth (stała głębokość) albo timeMs > 0 (iteracyjne pogłębianie z limitem czasu na ruch),
@@ -683,7 +805,7 @@ function playGame(opts) {
         } else if (opts.timeMs > 0) {
             botP = p;
             ev = evalT[p];
-            d = iterate(st.pos, p, opts.timeMs, opts.tol);
+            d = iterate(st.pos, p, 0, opts.timeMs, opts.tol);
         } else {
             d = chooseMoveFixed(st.pos, p, opts.depth, opts.tol);
         }
@@ -835,6 +957,7 @@ self.onmessage = function (e) {
         replay = [];
         self.postMessage({ type: "weights", weights: serializeNet() });
     } else if (m.type === "train") {
+        setEngineMode("normal");
         if (!net) net = newNet();
         tcfg = m.cfg;
         bestScore = typeof m.cfg.bestScore === "number" ? m.cfg.bestScore : -1;
@@ -846,12 +969,14 @@ self.onmessage = function (e) {
         training = false;
         if (net) self.postMessage({ type: "weights", weights: serializeNet() });
     } else if (m.type === "arena") {
+        setEngineMode("normal");
         const n = m.cfg.games;
         const timeMs = m.cfg.timeMs || 0;
         const score = runArena(n, m.cfg.depth, timeMs);
         self.postMessage({ type: "arena", score, ci: ci95(score, n), n, timed: timeMs > 0 });
     } else if (m.type === "eval") {
         // Ręczny test: wskazanych wag (cfg.weights) albo aktualnej sieci
+        setEngineMode("normal");
         if (!net) net = newNet();
         const keep = net;
         if (m.cfg.weights) {

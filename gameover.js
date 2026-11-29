@@ -218,7 +218,8 @@
 
     // current: aktualnie wybrany tryb, onChoose(id): po wyborze trybu,
     // onCancel + cancelLabel: dolny przycisk (domyślnie "Back to menu")
-    window.showModeSelect = function ({ current, onChoose, onCancel, cancelLabel }) {
+    // modes: opcjonalna lista id trybów do pokazania (domyślnie wszystkie)
+    window.showModeSelect = function ({ current, onChoose, onCancel, cancelLabel, modes }) {
         window.hideGameOver();
 
         const title = document.createElement("p");
@@ -233,7 +234,7 @@
         card.className = "gameOverCard";
         card.append(title, detail);
 
-        for (const mode of MODES) {
+        for (const mode of MODES.filter(m => !modes || modes.includes(m.id))) {
             const button = document.createElement("button");
             button.className = "gameModeOption" + (mode.id === current ? " selected" : "");
 
