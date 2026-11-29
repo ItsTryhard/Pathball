@@ -40,6 +40,8 @@ let pendingNextPlayer = null;
 let pointEndTimer = null;
 let gameMode = "normal";   // "normal", "double" albo "wide" (patrz GAME_MODES), tylko gra z przyjacielem i online
 let turnMoves = 0;         // zwykłe (bez odbicia) ruchy wykonane w bieżącej turze
+let matchRounds = 3;
+let roundsPlayed = 0;
 
 // Tryby gry: "normal", "double" (2 ruchy z rzędu), "wide" (bramki szerokie na całe boisko)
 const GAME_MODES = ["normal", "double", "wide", "four", "wrap"];
@@ -323,10 +325,19 @@ function loadGame() {
 }
 
 function initializeGame() {
+    if (isFriendGame()) {
+        updateActionButton();
+        chooseGameMode(false, () => {
+            gameScreen.classList.remove("hidden");
+            newGame();
+        });
+        return;
+    }
+
     if (loadGame()) return;
 
-    if (isFriendGame() || window.bot) {
-        // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
+    if (window.bot) {
+        // Nowa gra z botem: najpierw wybór trybu
         updateActionButton();
         draw();
         chooseGameMode(false, newGame);
@@ -375,12 +386,15 @@ function chooseGameMode(canCancel, onChosen) {
 
         showModeSelect({
             current: gameMode,
+            rounds: matchRounds,
+            showRounds: isFriendGame(),
             // bot zna zwykłe zasady, 2 ruchy z rzędu, szerokie bramki i wrap-around (nie zna trybu 4 graczy)
             modes: window.bot ? ["normal", "double", "wide", "wrap"] : undefined,
             cancelLabel: canCancel ? "Cancel" : undefined,
             onCancel: canCancel ? () => {} : undefined,
-            onChoose: id => {
+            onChoose: (id, rounds) => {
                 setGameMode(id);
+                if (isFriendGame() && Number.isInteger(rounds)) matchRounds = rounds;
                 onChosen();
             }
         });
@@ -399,6 +413,7 @@ function newGame() {
     currentPlayer = 1;
 
     scores = new Array(playerCount).fill(0);
+    roundsPlayed = 0;
 
     lines = [];
     visitedPoints = new Map([[`${ball.x},${ball.y}`, currentPlayer]]);
@@ -1143,6 +1158,7 @@ function animateBall(fromX, fromY, toX, toY) {
 function finishPoint(winner, message, loser) {
     if (winner) scores[winner - 1]++;
     if (loser) scores[loser - 1]--;
+    if (isFriendGame()) roundsPlayed++;
 
     updateScore();
     gameOver = true;
@@ -1152,7 +1168,27 @@ function finishPoint(winner, message, loser) {
     saveGame();
 
     pointEndTimer = setTimeout(() => {
-        endGameDialog(winner, message, () => completePoint(pendingNextPlayer), loser);
+        if (!isFriendGame()) {
+            endGameDialog(winner, message, () => completePoint(pendingNextPlayer), loser);
+            return;
+        }
+
+        if (roundsPlayed >= matchRounds) {
+            loadGameOverUI().then(ok => {
+                if (ok && window.showMatchOver) {
+                    showMatchOver({
+                        scores: scores.slice(),
+                        rounds: matchRounds,
+                        onRematch: newGame
+                    });
+                } else {
+                    alert("Match complete. Score: " + scores.join(" : "));
+                    newGame();
+                }
+            });
+        } else {
+            completePoint(pendingNextPlayer);
+        }
     }, BALL_MOVE_DURATION + 180);
 }
 
@@ -1293,7 +1329,9 @@ function updateScore() {
 
 function updateTurn() {
     const turnInfo = document.getElementById("turnInfo");
-    let text = "Player " + currentPlayer + "'s turn";
+    let text = isFriendGame()
+        ? "Round " + Math.min(roundsPlayed + 1, matchRounds) + "/" + matchRounds + " · Player " + currentPlayer + "'s turn"
+        : "Player " + currentPlayer + "'s turn";
     if (movesPerTurn() > 1) text += " (move " + (turnMoves + 1) + "/" + movesPerTurn() + ")";
     turnInfo.textContent = text;
     turnInfo.classList.remove("turn-change");
