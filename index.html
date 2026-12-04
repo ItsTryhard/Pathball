@@ -6,51 +6,18 @@
     <title>Pathballs</title>
     <link rel="icon" type="image/svg+xml" href="pilka.svg">
     <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="account.css">
 </head>
 <body>
+
     <div id="mainMenu" class="screen">
         <div class="menuCard">
             <p class="eyebrow">TACTICAL TABLE SOCCER</p>
-            <img class="pathballLogo menuLogo" src="paths_ball_logo-v3.svg" alt="Pathball">
+            <img
+                class="pathballLogo menuLogo"
+                src="paths_ball_logo-v3.svg"
+                alt="Pathball"
+            >
             <p class="subtitle">Choose how you want to play</p>
-
-            <section id="accountPanel" class="accountPanel" aria-labelledby="accountTitle">
-                <div class="accountPanelHeader">
-                    <div>
-                        <p class="eyebrow">PLAYER PROFILE</p>
-                        <h2 id="accountTitle">Account</h2>
-                    </div>
-                    <span id="accountStatus" class="accountStatus">Guest</span>
-                </div>
-
-                <div id="signedOutView">
-                    <div class="accountTabs" role="tablist" aria-label="Account action">
-                        <button type="button" id="showLogin" class="accountTab active" role="tab" aria-selected="true">Log in</button>
-                        <button type="button" id="showRegister" class="accountTab" role="tab" aria-selected="false">Create account</button>
-                    </div>
-
-                    <form id="accountForm">
-                        <label for="accountUsername">Username</label>
-                        <input id="accountUsername" name="username" type="text" minlength="3" maxlength="20"
-                               pattern="[A-Za-z0-9_]{3,20}" autocomplete="username"
-                               placeholder="3–20 letters, numbers or _" required>
-                        <label for="accountPassword">Password</label>
-                        <input id="accountPassword" name="password" type="password" minlength="6"
-                               autocomplete="current-password" placeholder="At least 6 characters" required>
-                        <button id="accountSubmit" class="accountSubmit" type="submit">Log in</button>
-                    </form>
-                    <p id="accountMessage" class="accountMessage" role="status" aria-live="polite"></p>
-                    <p class="accountWarning">Accounts have no password recovery. If you forget your password, you will not be able to access that account again. You can still play as a guest.</p>
-                </div>
-
-                <div id="signedInView" class="hidden">
-                    <p class="signedInLabel">Signed in as</p>
-                    <strong id="signedInUsername" class="signedInUsername"></strong>
-                    <button id="accountSignOut" class="accountSignOut" type="button">Log out</button>
-                    <p id="signedInMessage" class="accountMessage" role="status" aria-live="polite"></p>
-                </div>
-            </section>
 
             <div class="gameModes">
                 <section class="gameMode">
@@ -61,13 +28,15 @@
                         <button onclick="location.href='bot.html'">Play vs bot</button>
                     </div>
                 </section>
+
                 <section class="gameMode">
                     <h2>Play online</h2>
-                    <p>Find a match or create or join a private room. An account is optional.</p>
+                    <p>Find a match or create or join a private room.</p>
                     <div class="buttons">
                         <button onclick="location.href='online.html'">Choose online mode</button>
                     </div>
                 </section>
+
                 <section class="gameMode">
                     <h2>Tutorial</h2>
                     <p>Learn how to play Pathball.</p>
@@ -85,6 +54,5 @@
         <button class="backButton" onclick="document.getElementById('tutorialDialog').close()">Close</button>
     </dialog>
 
-    <script type="module" src="account.js"></script>
 </body>
 </html>
