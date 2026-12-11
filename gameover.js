@@ -22,7 +22,7 @@
         }
 
         .gameOverCard {
-            width: min(100%, 420px);
+            width: min(100%, 360px);
             max-height: calc(100dvh - 40px);
             overflow-y: auto;
             padding: 28px 22px 24px;
@@ -58,29 +58,6 @@
             margin: 10px 0 20px;
             font-size: 20px;
             font-weight: 800;
-        }
-
-        .roundsSetting {
-            margin: 18px 0 20px;
-            text-align: left;
-        }
-
-        .roundsSetting label {
-            display: flex;
-            justify-content: space-between;
-            gap: 12px;
-            margin-bottom: 10px;
-            color: #e2e8f0;
-            font-weight: 700;
-        }
-
-        .roundsSetting output {
-            color: #93c5fd;
-        }
-
-        .roundsSetting input {
-            width: 100%;
-            accent-color: #3b82f6;
         }
 
         .gameOverCard button {
@@ -130,14 +107,19 @@
 
     let overlay = null;
 
+    // Nick gracza (gra online) albo "Player N"; playerName() jest w script.js
+    function nameOf(player) {
+        return typeof playerName === "function" ? playerName(player) : "Player " + player;
+    }
+
     function winnerText(winner) {
         if (window.bot && window.bot.active) {
             return winner === window.bot.player ? "Bot wins!" : "You win!";
         }
         if (window.online && window.online.active) {
-            return winner === window.online.me ? "You win!" : "Your opponent wins!";
+            return winner === window.online.me ? "You win!" : nameOf(winner) + " wins!";
         }
-        return "Player " + winner + " wins!";
+        return nameOf(winner) + " wins!";
     }
 
     function colored(text, color) {
@@ -163,13 +145,13 @@
 
         if (winner) {
             return {
-                text: winner === me ? "You score!" : "Player " + winner + " scores!",
+                text: winner === me ? "You score!" : nameOf(winner) + " scores!",
                 color: PLAYER_COLORS[winner - 1]
             };
         }
 
         return {
-            text: loser === me ? "You lose a point" : "Player " + loser + " loses a point",
+            text: loser === me ? "You lose a point" : nameOf(loser) + " loses a point",
             color: PLAYER_COLORS[(loser || 1) - 1]
         };
     }
@@ -230,65 +212,6 @@
         rematch.focus();
     };
 
-    window.showMatchOver = function ({ scores, rounds, onRematch }) {
-        window.hideGameOver();
-
-        const highestScore = Math.max(...scores);
-        const winners = scores.reduce((players, value, index) => {
-            if (value === highestScore) players.push(index + 1);
-            return players;
-        }, []);
-
-        const title = document.createElement("p");
-        title.className = "gameOverTitle";
-        title.textContent = "MATCH OVER";
-
-        const result = document.createElement("div");
-        result.className = "gameOverWinner";
-        result.textContent = winners.length === 1
-            ? "Player " + winners[0] + " wins!"
-            : "It's a tie!";
-        result.style.color = winners.length === 1 ? PLAYER_COLORS[winners[0] - 1] : "#93c5fd";
-
-        const detail = document.createElement("p");
-        detail.className = "gameOverDetail";
-        detail.textContent = rounds + (rounds === 1 ? " round played" : " rounds played");
-
-        const score = document.createElement("div");
-        score.className = "gameOverScore";
-        scores.forEach((value, index) => {
-            if (index > 0) score.append(" : ");
-            score.append(colored(String(value), PLAYER_COLORS[index]));
-        });
-
-        const rematch = document.createElement("button");
-        rematch.className = "gameOverRematch";
-        rematch.textContent = "Rematch with same rules";
-        rematch.onclick = () => {
-            window.hideGameOver();
-            onRematch();
-        };
-
-        const back = document.createElement("button");
-        back.className = "gameOverBack";
-        back.textContent = "Back to menu";
-        back.onclick = () => {
-            window.hideGameOver();
-            backToMenu();
-        };
-
-        const card = document.createElement("div");
-        card.className = "gameOverCard";
-        card.append(title, result, detail, score, rematch, back);
-
-        overlay = document.createElement("div");
-        overlay.className = "gameOverOverlay";
-        overlay.appendChild(card);
-        document.body.appendChild(overlay);
-
-        rematch.focus();
-    };
-
     // Tryby gry z przyjacielem (id są zapisywane w script.js jako gameMode)
     const MODES = [
         { id: "normal", name: "Normal", desc: "One move per turn." },
@@ -301,7 +224,7 @@
     // current: aktualnie wybrany tryb, onChoose(id): po wyborze trybu,
     // onCancel + cancelLabel: dolny przycisk (domyślnie "Back to menu")
     // modes: opcjonalna lista id trybów do pokazania (domyślnie wszystkie)
-    window.showModeSelect = function ({ current, onChoose, onCancel, cancelLabel, modes, rounds, showRounds }) {
+    window.showModeSelect = function ({ current, onChoose, onCancel, cancelLabel, modes }) {
         window.hideGameOver();
 
         const title = document.createElement("p");
@@ -310,14 +233,11 @@
 
         const detail = document.createElement("p");
         detail.className = "gameOverDetail";
-        detail.textContent = showRounds
-            ? "Choose a game mode and number of rounds"
-            : "Choose how you want to play";
+        detail.textContent = "Choose how you want to play";
 
         const card = document.createElement("div");
         card.className = "gameOverCard";
         card.append(title, detail);
-        let selectedMode = current;
 
         for (const mode of MODES.filter(m => !modes || modes.includes(m.id))) {
             const button = document.createElement("button");
@@ -333,55 +253,10 @@
 
             button.append(name, desc);
             button.onclick = () => {
-                if (showRounds) {
-                    selectedMode = mode.id;
-                    card.querySelectorAll(".gameModeOption").forEach(option => {
-                        option.classList.toggle("selected", option === button);
-                    });
-                    return;
-                }
-
                 window.hideGameOver();
                 onChoose(mode.id);
             };
             card.appendChild(button);
-        }
-
-        if (showRounds) {
-            const setting = document.createElement("div");
-            setting.className = "roundsSetting";
-
-            const label = document.createElement("label");
-            const labelText = document.createElement("span");
-            labelText.textContent = "Number of rounds";
-            const value = document.createElement("output");
-            value.textContent = String(rounds || 3);
-            label.append(labelText, value);
-
-            const slider = document.createElement("input");
-            slider.type = "range";
-            slider.min = "1";
-            slider.max = "9";
-            slider.step = "1";
-            slider.value = String(rounds || 3);
-            slider.setAttribute("aria-label", "Number of rounds");
-            slider.oninput = () => {
-                value.textContent = slider.value;
-            };
-            label.htmlFor = "matchRounds";
-            slider.id = "matchRounds";
-            setting.append(label, slider);
-            card.appendChild(setting);
-
-            const start = document.createElement("button");
-            start.className = "gameOverRematch";
-            start.textContent = "Start game";
-            start.onclick = () => {
-                const roundCount = Number(slider.value);
-                window.hideGameOver();
-                onChoose(selectedMode, roundCount);
-            };
-            card.appendChild(start);
         }
 
         const back = document.createElement("button");

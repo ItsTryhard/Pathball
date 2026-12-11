@@ -3,7 +3,7 @@ const gameScreen = document.getElementById("gameScreen");
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
 
-const COLS = 9;
+let COLS = 9;           // szerokość boiska w punktach (domyślnie 9; w grze z przyjacielem do wyboru)
 let ROWS = 11;          // 11 w zwykłych trybach, 9 w trybie 4 graczy (kwadrat)
 
 const STEP = 90;
@@ -40,12 +40,31 @@ let pendingNextPlayer = null;
 let pointEndTimer = null;
 let gameMode = "normal";   // "normal", "double" albo "wide" (patrz GAME_MODES), tylko gra z przyjacielem i online
 let turnMoves = 0;         // zwykłe (bez odbicia) ruchy wykonane w bieżącej turze
-let matchRounds = 3;
-let roundsPlayed = 0;
 
 // Tryby gry: "normal", "double" (2 ruchy z rzędu), "wide" (bramki szerokie na całe boisko)
 const GAME_MODES = ["normal", "double", "wide", "four", "wrap"];
 const MODE_LABELS = { normal: "Normal", double: "2 moves in a row", wide: "Wide goals", four: "4 players", wrap: "Wrap-around" };
+
+// Rozmiar boiska (w punktach) do wyboru w grze z przyjacielem, niezależnie od trybu zasad.
+// Wartości nieparzyste, żeby bramka i punkt startowy były dokładnie na środku.
+const SIZE_COLS = [5, 7, 9, 11, 13];
+const SIZE_ROWS = [7, 9, 11, 13, 15];
+let lastPitchSize = null;  // ostatnio wybrany rozmiar (podpowiedź w oknie wyboru)
+
+// Zwykły rozmiar boiska dla trybu: 9x11, a w trybie 4 graczy kwadrat 9x9
+function standardSize(mode) {
+    return { cols: 9, rows: mode === "four" ? 9 : 11 };
+}
+
+function sanitizeSize(mode, cols, rows) {
+    const standard = standardSize(mode);
+
+    return {
+        cols: SIZE_COLS.includes(cols) ? cols : standard.cols,
+        rows: SIZE_ROWS.includes(rows) ? rows : standard.rows
+    };
+}
+
 let playerCount = 2;       // 2 albo 4 (tryb "four")
 
 function seatsForMode(mode) {
@@ -68,26 +87,33 @@ function startPoint() {
 }
 
 // Ustawia tryb gry razem z szerokością bramek (słupki w rogach boiska w trybie "wide")
-function setGameMode(mode) {
+// mode: tryb zasad; cols i rows (opcjonalnie): własny rozmiar boiska, bez nich obowiązuje zwykły rozmiar trybu
+function setGameMode(mode, cols, rows) {
     gameMode = GAME_MODES.includes(mode) ? mode : "normal";
     playerCount = seatsForMode(gameMode);
     const four = playerCount === 4;
 
-    // Bramki u góry i na dole: szerokie na całe boisko ("wide") albo zwykłe
-    GOAL_LEFT = gameMode === "wide" ? 0 : 3;
-    GOAL_RIGHT = gameMode === "wide" ? COLS - 1 : 5;
+    const size = sanitizeSize(gameMode, cols, rows);
+    COLS = size.cols;
+    ROWS = size.rows;
+    const centerX = (COLS - 1) / 2;
+    const centerY = (ROWS - 1) / 2;
 
-    // Tryb 4 graczy: kwadrat 9x9 z czterema bramkami
-    ROWS = four ? 9 : 11;
+    // Bramki u góry i na dole: szerokie na całe boisko ("wide") albo na środku (3 punkty szerokości)
+    GOAL_LEFT = gameMode === "wide" ? 0 : centerX - 1;
+    GOAL_RIGHT = gameMode === "wide" ? COLS - 1 : centerX + 1;
+
+    // Tryb 4 graczy: bramki boczne też na środku boków
     BOTTOM_GOAL_Y = ROWS - 1 + GOAL_DEPTH;
-    GOAL_TOP = 3;
-    GOAL_BOTTOM = 5;
+    GOAL_TOP = centerY - 1;
+    GOAL_BOTTOM = centerY + 1;
     LEFT_GOAL_X = -GOAL_DEPTH;
     RIGHT_GOAL_X = COLS - 1 + GOAL_DEPTH;
-    // tryb "wrap": szerszy margines po bokach, żeby piłka mogła wyjechać poza krawędź
+
+    // Płótno: margines po bokach (większy w trybach z bramkami po bokach i z przejściami przez krawędź)
     START_X = four ? 120 : (gameMode === "wrap" ? 75 : 30);
-    PORTRAIT_CANVAS_WIDTH = four ? 960 : (gameMode === "wrap" ? 870 : 780);
-    PORTRAIT_CANVAS_HEIGHT = four ? 960 : 1140;
+    PORTRAIT_CANVAS_WIDTH = 2 * START_X + (COLS - 1) * STEP;
+    PORTRAIT_CANVAS_HEIGHT = START_Y + (ROWS - 1) * STEP + STEP + 30;
 
     applyGameOrientation();
     updateScoreboard();
@@ -143,6 +169,14 @@ const COLORS = {
 };
 const COLOR_NAMES = ["blue", "red", "green", "yellow"];
 
+// Nicki graczy w grze online (ustawia je online.js). Bez nicku obowiązuje "Player N".
+let playerNames = [];
+
+function playerName(player) {
+    const name = playerNames[player - 1];
+    return name ? name : "Player " + player;
+}
+
 function applyGameOrientation() {
     gameScreen.classList.toggle("landscape", isLandscape);
     canvas.width = isLandscape ? PORTRAIT_CANVAS_HEIGHT : PORTRAIT_CANVAS_WIDTH;
@@ -161,12 +195,23 @@ function applyGameOrientation() {
     // Boisko 4 graczy jest kwadratem, zwykłe boisko jest wysokim prostokątem (kształt z CSS)
     const container = canvas.parentElement;
     if (container && container.style) {
-        // Zwykły kształt boiska pochodzi z CSS; tryby z innym rozmiarem płótna (4 graczy, wrap) ustawiają go tu
-        const custom = playerCount === 4 || gameMode === "wrap";
-        container.style.aspectRatio = custom ? canvas.width + " / " + canvas.height : "";
-        container.style.width = custom && isLandscape
-            ? "min(100%, calc((100dvh - 24px) * " + canvas.width + " / " + canvas.height + "))"
-            : "";
+        // Zwykły kształt boiska pochodzi z CSS; tryby z innym rozmiarem płótna (4 graczy, wrap, własny rozmiar) ustawiają go tu
+        const standardCanvas = PORTRAIT_CANVAS_WIDTH === 780 && PORTRAIT_CANVAS_HEIGHT === 1140;
+        const standard = standardSize(gameMode);
+        const customPitch = COLS !== standard.cols || ROWS !== standard.rows;
+
+        container.style.aspectRatio = standardCanvas ? "" : canvas.width + " / " + canvas.height;
+
+        if (standardCanvas) {
+            container.style.width = "";
+        } else if (isLandscape) {
+            container.style.width = "min(100%, calc((100dvh - 24px) * " + canvas.width + " / " + canvas.height + "))";
+        } else if (customPitch) {
+            // własny rozmiar: pola mają zbliżoną wielkość jak w zwykłym boisku (ok. 0,46 piksela na piksel płótna)
+            container.style.width = "min(96vw, max(280px, " + Math.round(PORTRAIT_CANVAS_WIDTH * 0.46) + "px))";
+        } else {
+            container.style.width = "";
+        }
     }
 }
 
@@ -224,6 +269,8 @@ function saveGame() {
         gameOver,
         pendingNextPlayer,
         mode: gameMode,
+        cols: COLS,
+        rows: ROWS,
         turnMoves
     }));
 }
@@ -271,6 +318,8 @@ function isValidSavedGame(saved) {
         (saved.pendingNextPlayer === null || validPlayer(saved.pendingNextPlayer)) &&
         (!saved.gameOver || saved.pendingNextPlayer !== null) &&
         (saved.mode === undefined || GAME_MODES.includes(saved.mode)) &&
+        (saved.cols === undefined || SIZE_COLS.includes(saved.cols)) &&
+        (saved.rows === undefined || SIZE_ROWS.includes(saved.rows)) &&
         (saved.turnMoves === undefined || (Number.isInteger(saved.turnMoves) && saved.turnMoves >= 0))
     );
 }
@@ -290,12 +339,12 @@ function loadGame() {
         return false;
     }
 
-    // Geometria bramek zależy od trybu, więc tryb ustawiamy przed sprawdzeniem zapisu
-    const previousMode = gameMode;
-    if (saved && GAME_MODES.includes(saved.mode)) setGameMode(saved.mode);
+    // Geometria (bramki, rozmiar boiska) zależy od trybu, więc tryb ustawiamy przed sprawdzeniem zapisu
+    const previous = { mode: gameMode, cols: COLS, rows: ROWS };
+    if (saved && GAME_MODES.includes(saved.mode)) setGameMode(saved.mode, saved.cols, saved.rows);
 
     if (!isValidSavedGame(saved)) {
-        setGameMode(previousMode);
+        setGameMode(previous.mode, previous.cols, previous.rows);
         console.warn("Saved game has an invalid format.");
         return false;
     }
@@ -307,7 +356,7 @@ function loadGame() {
     visitedPoints = new Map(saved.visitedPoints);
     gameOver = saved.gameOver;
     pendingNextPlayer = saved.pendingNextPlayer;
-    setGameMode(saved.mode);
+    setGameMode(saved.mode, saved.cols, saved.rows);
     turnMoves = saved.turnMoves || 0;
     ballAnimation = null;
 
@@ -325,25 +374,32 @@ function loadGame() {
 }
 
 function initializeGame() {
-    if (isFriendGame()) {
-        updateActionButton();
-        chooseGameMode(false, () => {
-            gameScreen.classList.remove("hidden");
-            newGame();
-        });
-        return;
-    }
-
     if (loadGame()) return;
 
-    if (window.bot) {
-        // Nowa gra z botem: najpierw wybór trybu
+    if (isFriendGame() || window.bot) {
+        // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
         updateActionButton();
         draw();
         chooseGameMode(false, newGame);
     } else {
         newGame();
     }
+}
+
+let pitchSizeScript = null;   // wczytanie pitchsize.js (tylko raz)
+
+function loadPitchSizeUI() {
+    if (window.showSizeSelect) return Promise.resolve(true);
+    if (!pitchSizeScript) {
+        pitchSizeScript = new Promise(resolve => {
+            const s = document.createElement("script");
+            s.src = "pitchsize.js";
+            s.onload = () => resolve(true);
+            s.onerror = () => resolve(false);
+            document.head.appendChild(s);
+        });
+    }
+    return pitchSizeScript;
 }
 
 let gameOverScript = null;   // wczytanie gameover.js (tylko raz)
@@ -386,17 +442,43 @@ function chooseGameMode(canCancel, onChosen) {
 
         showModeSelect({
             current: gameMode,
-            rounds: matchRounds,
-            showRounds: isFriendGame(),
             // bot zna zwykłe zasady, 2 ruchy z rzędu, szerokie bramki i wrap-around (nie zna trybu 4 graczy)
             modes: window.bot ? ["normal", "double", "wide", "wrap"] : undefined,
             cancelLabel: canCancel ? "Cancel" : undefined,
             onCancel: canCancel ? () => {} : undefined,
-            onChoose: (id, rounds) => {
-                setGameMode(id);
-                if (isFriendGame() && Number.isInteger(rounds)) matchRounds = rounds;
-                onChosen();
+            onChoose: id => {
+                setGameMode(id);                       // zwykły rozmiar boiska dla tego trybu
+                if (isFriendGame()) chooseSize(canCancel, onChosen);   // (na razie) rozmiar tylko w grze z przyjacielem
+                else onChosen();
             }
+        });
+    });
+}
+
+// Okienko wyboru rozmiaru boiska (pitchsize.js). Wstecz wraca do wyboru trybu.
+// Gdyby okienko się nie wczytało, zostaje zwykły rozmiar.
+function chooseSize(canCancel, onChosen) {
+    loadPitchSizeUI().then(ok => {
+        if (!ok || !window.showSizeSelect) {
+            onChosen();
+            return;
+        }
+
+        const standard = standardSize(gameMode);
+        const initial = lastPitchSize ? sanitizeSize(gameMode, lastPitchSize.cols, lastPitchSize.rows) : standard;
+
+        showSizeSelect({
+            cols: initial.cols,
+            rows: initial.rows,
+            standard,
+            colsList: SIZE_COLS,
+            rowsList: SIZE_ROWS,
+            onChoose: (cols, rows) => {
+                lastPitchSize = { cols, rows };
+                setGameMode(gameMode, cols, rows);
+                onChosen();
+            },
+            onBack: () => chooseGameMode(canCancel, onChosen)
         });
     });
 }
@@ -413,7 +495,6 @@ function newGame() {
     currentPlayer = 1;
 
     scores = new Array(playerCount).fill(0);
-    roundsPlayed = 0;
 
     lines = [];
     visitedPoints = new Map([[`${ball.x},${ball.y}`, currentPlayer]]);
@@ -1158,7 +1239,6 @@ function animateBall(fromX, fromY, toX, toY) {
 function finishPoint(winner, message, loser) {
     if (winner) scores[winner - 1]++;
     if (loser) scores[loser - 1]--;
-    if (isFriendGame()) roundsPlayed++;
 
     updateScore();
     gameOver = true;
@@ -1168,27 +1248,7 @@ function finishPoint(winner, message, loser) {
     saveGame();
 
     pointEndTimer = setTimeout(() => {
-        if (!isFriendGame()) {
-            endGameDialog(winner, message, () => completePoint(pendingNextPlayer), loser);
-            return;
-        }
-
-        if (roundsPlayed >= matchRounds) {
-            loadGameOverUI().then(ok => {
-                if (ok && window.showMatchOver) {
-                    showMatchOver({
-                        scores: scores.slice(),
-                        rounds: matchRounds,
-                        onRematch: newGame
-                    });
-                } else {
-                    alert("Match complete. Score: " + scores.join(" : "));
-                    newGame();
-                }
-            });
-        } else {
-            completePoint(pendingNextPlayer);
-        }
+        endGameDialog(winner, message, () => completePoint(pendingNextPlayer), loser);
     }, BALL_MOVE_DURATION + 180);
 }
 
@@ -1226,7 +1286,7 @@ function moveBall(x, y) {
     if (isGoalPosition(x, y)) {
         if (playerCount === 2) {
             const winner = y === TOP_GOAL_Y ? 1 : 2;
-            finishPoint(winner, "GOAL! Player " + winner + " wins the point!");
+            finishPoint(winner, "GOAL! " + playerName(winner) + " wins the point!");
         } else {
             // 4 graczy: gol do bramki daje punkt graczowi po przeciwnej stronie boiska (niezależnie od tego,
             // kto wprowadził piłkę, także przy golu do własnej bramki)
@@ -1235,8 +1295,8 @@ function moveBall(x, y) {
 
             finishPoint(
                 scorer,
-                (owner === currentPlayer ? "Own goal! " : "GOAL in Player " + owner + "'s goal! ") +
-                    "Player " + scorer + " (opposite) scores."
+                (owner === currentPlayer ? "Own goal! " : "GOAL in " + playerName(owner) + "'s goal! ") +
+                    playerName(scorer) + " (opposite) scores."
             );
         }
 
@@ -1258,7 +1318,7 @@ function moveBall(x, y) {
         // 4 graczy: kto nie ma ruchu, traci punkt
         finishPoint(
             0,
-            "Player " + currentPlayer + " has no legal moves and loses a point.",
+            playerName(currentPlayer) + " has no legal moves and loses a point.",
             currentPlayer
         );
 
@@ -1271,8 +1331,8 @@ function moveBall(x, y) {
 
         finishPoint(
             winner,
-            "Player " + winner + " wins the point! Player " +
-                loser + " has no legal moves."
+            playerName(winner) + " wins the point! " +
+                playerName(loser) + " has no legal moves."
         );
 
         return;
@@ -1327,13 +1387,50 @@ function updateScore() {
     }
 }
 
+// Napis o turze: "Nick's turn" albo "Player N's turn", z licznikiem ruchów w trybie "2 moves in a row"
+function turnText() {
+    let text = playerName(currentPlayer) + "'s turn";
+    if (movesPerTurn() > 1) text += " (move " + (turnMoves + 1) + "/" + movesPerTurn() + ")";
+    return text;
+}
+
+// Podpisy na kartach wyniku: tekst "Player N" z HTML zamieniamy na element, żeby można go było podmieniać nickiem
+function updatePlayerLabels() {
+    if (!document.getElementById("playerNameStyle")) {
+        const style = document.createElement("style");
+        style.id = "playerNameStyle";
+        style.textContent = ".player .playerName { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }";
+        document.head.appendChild(style);
+    }
+
+    document.querySelectorAll(".player").forEach((card, index) => {
+        let label = card.querySelector(".playerName");
+
+        if (!label) {
+            const text = Array.from(card.childNodes).find(node => node.nodeType === 3 && node.textContent.trim());
+            if (!text) return;
+
+            label = document.createElement("span");
+            label.className = "playerName";
+            card.replaceChild(label, text);
+        }
+
+        label.textContent = playerName(index + 1);
+    });
+}
+
+// Ustawia nicki graczy (pusta lista = brak nicków) i odświeża napisy na ekranie
+function setPlayerNames(names) {
+    playerNames = names.slice();
+    updatePlayerLabels();
+
+    const turnInfo = document.getElementById("turnInfo");
+    if (turnInfo && !gameOver) turnInfo.textContent = turnText();
+}
+
 function updateTurn() {
     const turnInfo = document.getElementById("turnInfo");
-    let text = isFriendGame()
-        ? "Round " + Math.min(roundsPlayed + 1, matchRounds) + "/" + matchRounds + " · Player " + currentPlayer + "'s turn"
-        : "Player " + currentPlayer + "'s turn";
-    if (movesPerTurn() > 1) text += " (move " + (turnMoves + 1) + "/" + movesPerTurn() + ")";
-    turnInfo.textContent = text;
+    turnInfo.textContent = turnText();
     turnInfo.classList.remove("turn-change");
     void turnInfo.offsetWidth;
     turnInfo.classList.add("turn-change");

@@ -28,7 +28,7 @@ const HEARTBEAT_MS = 15 * 1000;          // co tyle czekający odświeża swój 
 const QUEUE_STALE_MS = 45 * 1000;        // wpis starszy niż to = gracz zniknął
 const OPPONENT_TIMEOUT_MS = 15 * 1000;   // tyle czekamy, aż przeciwnik wejdzie do pokoju
 
-const online = { active: false, room: null, me: 0, searching: false, matched: false, maxPlayers: 2, allHere: true };
+const online = { active: false, room: null, me: 0, searching: false, matched: false, maxPlayers: 2, allHere: true, nick: "" };
 window.online = online;
 
 let queue = [];       // ruchy czekające na wykonanie
@@ -45,6 +45,76 @@ const myIds = new Set();   // wszystkie identyfikatory wyszukiwań z tej karty (
 let serverOffset = 0;
 onValue(ref(db, ".info/serverTimeOffset"), s => { serverOffset = s.val() || 0; });
 const serverNow = () => Date.now() + serverOffset;
+
+// ===== Nicki graczy =====
+// Nick zalogowanego gracza pochodzi z funkcji window.getPathballNickname() (tekst albo Promise) z kodu kont,
+// a gdy jej nie ma, z nazwy wyświetlanej konta Firebase. Bez nicku gracz jest "Player N".
+let unsubNames = null;
+let authPromise = null;
+
+function cleanNickname(value) {
+    return String(value || "")
+        .replace(/[\u0000-\u001f\u007f]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 16);
+}
+
+function loadAuth() {
+    if (!authPromise) {
+        authPromise = import("https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js")
+            .then(module => module.getAuth(app))
+            .catch(() => null);
+    }
+    return authPromise;
+}
+
+async function readNickname() {
+    try {
+        if (typeof window.getPathballNickname === "function") {
+            const fromAccounts = cleanNickname(await window.getPathballNickname());
+            if (fromAccounts) return fromAccounts;
+        }
+
+        const auth = await loadAuth();
+        if (auth) {
+            if (auth.authStateReady) await auth.authStateReady();
+            return cleanNickname(auth.currentUser && auth.currentUser.displayName);
+        }
+    } catch (e) {
+        console.warn("Nickname lookup failed:", e);
+    }
+
+    return "";
+}
+
+// Szukanie nicku nie może zablokować wejścia do gry
+function resolveNickname() {
+    return Promise.race([readNickname(), new Promise(resolve => setTimeout(() => resolve(""), 1500))]);
+}
+
+// Nick zapisujemy w pokoju (rooms/<kod>/names/<miejsce>), żeby widzieli go pozostali gracze
+function publishName(code, seat, nick) {
+    if (!nick) return;
+
+    const nameRef = ref(db, `rooms/${code}/names/${seat}`);
+    onDisconnect(nameRef).remove();
+    set(nameRef, nick);
+}
+
+// Nicki wszystkich graczy w pokoju (dla napisów w grze i okienek); brak nicku = "Player N"
+function watchNames(code) {
+    unsubNames = onValue(ref(db, `rooms/${code}/names`), snap => {
+        if (online.room !== code) return;
+
+        const data = snap.val() || {};
+        const names = [];
+        for (let seat = 1; seat <= online.maxPlayers; seat++) names.push(cleanNickname(data[seat]));
+
+        setPlayerNames(names);
+        if (roomState) renderRoomCode();
+    });
+}
 
 // ===== Ekran wyboru (lobby) =====
 const lobby = document.getElementById("onlineLobby");
@@ -129,7 +199,7 @@ function renderRoomCode(flash) {
     const people = max > 2
         ? `${present}/${max} players`
         : (present >= max ? "opponent connected" : "waiting for opponent");
-    const status = `You are Player ${seat} (${color}) · ${people}` +
+    const status = `You are ${playerName(seat)} (${color}) · ${people}` +
         (gameMode !== "normal" && gameMode !== "four" ? " · " + MODE_LABELS[gameMode] : "");
 
     el.textContent = `Room code: ${code}\n` + (flash || status);
@@ -187,10 +257,10 @@ function startPump() {
             newGame();
         } else if (m.t === "surrender") {
             if (playerCount === 4) {
-                finishPoint(0, "Player " + m.p + " surrendered and loses a point.", m.p);
+                finishPoint(0, playerName(m.p) + " surrendered and loses a point.", m.p);
             } else {
                 const winner = m.p === 1 ? 2 : 1;
-                endGameDialog(winner, "Player " + m.p + " surrendered.", newGame);
+                endGameDialog(winner, playerName(m.p) + " surrendered.", newGame);
             }
         } else {
             moveBall(m.x, m.y);
@@ -262,15 +332,19 @@ async function joinRoom(code, matched) {
         }
     }
 
+    const nick = await resolveNickname();
+
     online.active = true;
     online.room = code;
     online.me = seat;
+    online.nick = nick;
     online.matched = matched;
     online.maxPlayers = seatsForMode(gameMode);
     online.allHere = online.maxPlayers === 2;   // w grze 4-osobowej ruchy ruszają, gdy są wszyscy
     queue = [];
 
     touch(code);
+    publishName(code, seat, nick);
 
     hideLobby();
     newGame();
@@ -282,6 +356,7 @@ async function joinRoom(code, matched) {
     });
     startPump();
     watchPlayers(code, matched);
+    watchNames(code);
     return seat;
 }
 
@@ -320,10 +395,29 @@ function watchPlayers(code, matched) {
             clearTimeout(timeout);
             if (matched) {
                 const color = COLOR_NAMES[online.me - 1];
-                setTimeout(() => alert(
-                    `${max > 2 ? "Players found" : "Opponent found"}! You are Player ${online.me} (${color}).` +
-                    (gameMode !== "normal" && gameMode !== "four" ? "\nMode: " + MODE_LABELS[gameMode] + "." : "")
-                ), 0);
+
+                // Nicki mogą dotrzeć chwilę po graczach: gdy sami mamy nick, czekamy na nie najwyżej ok. 1 s
+                let tries = online.nick ? 10 : 0;
+                const announce = () => {
+                    if (online.room !== code) return;
+
+                    const others = [];
+                    for (let seat = 1; seat <= max; seat++) {
+                        if (seat !== online.me) others.push(playerName(seat));
+                    }
+
+                    if (tries-- > 0 && playerNames.filter(Boolean).length < max) {
+                        setTimeout(announce, 100);
+                        return;
+                    }
+
+                    alert(
+                        `${max > 2 ? "Players found" : "Opponent found"}: ${others.join(", ")}! You are ${color}.` +
+                        (gameMode !== "normal" && gameMode !== "four" ? "\nMode: " + MODE_LABELS[gameMode] + "." : "")
+                    );
+                };
+
+                setTimeout(announce, 0);
             }
         } else if (!allHere && everyoneSeen && matched) {
             everyoneSeen = false;
@@ -632,11 +726,17 @@ async function leaveRoom() {
     if (unsubMoves) unsubMoves();
     if (unsubPlayers) unsubPlayers();
     unsubMoves = unsubPlayers = null;
+    if (unsubNames) unsubNames();
+    unsubNames = null;
+    online.nick = "";
     clearInterval(pump);
     hideRoomCode();
+    setPlayerNames([]);
     updateActionButton();
 
     onDisconnect(ref(db, `rooms/${room}/players/${seat}`)).cancel();
+    onDisconnect(ref(db, `rooms/${room}/names/${seat}`)).cancel();
+    set(ref(db, `rooms/${room}/names/${seat}`), null);
 
     try {
         // Zwolnij swoje miejsce; jeśli to był ostatni gracz, usuń cały pokój
