@@ -374,7 +374,10 @@ function loadGame() {
 }
 
 function initializeGame() {
-    if (loadGame()) return;
+    if (loadGame()) {
+        gameScreen.classList.remove("hidden");
+        return;
+    }
 
     if (isFriendGame() || window.bot) {
         // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
