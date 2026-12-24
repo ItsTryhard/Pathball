@@ -374,11 +374,10 @@ function loadGame() {
 }
 
 function initializeGame() {
-    gameScreen.classList.remove("hidden");
-
     if (loadGame()) return;
 
     if (isFriendGame() || window.bot) {
+        // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
         updateActionButton();
         draw();
         chooseGameMode(false, newGame);
@@ -545,7 +544,11 @@ function updateActionButton() {
 
 function restartClick() {
     if (window.online && window.online.active) {
-        if (confirm(playerCount === 4 ? "Surrender? You will lose a point." : "Surrender? Your opponent will win.")) {
+        if (confirm(playerCount === 4
+            ? "Surrender? You will lose a point."
+            : (window.online.ranked && window.online.ranked.started
+                ? "Surrender? You will lose this ranked match."
+                : "Surrender? Your opponent will win."))) {
             window.online.surrender();
         }
     } else if (window.bot && window.bot.active) {
@@ -1249,6 +1252,9 @@ function finishPoint(winner, message, loser) {
     saveGame();
 
     pointEndTimer = setTimeout(() => {
+        // Mecz rankingowy (Quick match): po wyniku meczu pokazujemy wynik rankingowy zamiast okienka punktu
+        if (window.online && window.online.pointFinished && window.online.pointFinished()) return;
+
         endGameDialog(winner, message, () => completePoint(pendingNextPlayer), loser);
     }, BALL_MOVE_DURATION + 180);
 }

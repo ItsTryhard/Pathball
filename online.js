@@ -28,7 +28,7 @@ const HEARTBEAT_MS = 15 * 1000;          // co tyle czekający odświeża swój 
 const QUEUE_STALE_MS = 45 * 1000;        // wpis starszy niż to = gracz zniknął
 const OPPONENT_TIMEOUT_MS = 15 * 1000;   // tyle czekamy, aż przeciwnik wejdzie do pokoju
 
-const online = { active: false, room: null, me: 0, searching: false, matched: false, maxPlayers: 2, allHere: true, nick: "" };
+const online = { active: false, room: null, me: 0, searching: false, matched: false, maxPlayers: 2, allHere: true, nick: "", ranked: null, account: null, ratings: {} };
 window.online = online;
 
 let queue = [];       // ruchy czekające na wykonanie
@@ -76,6 +76,9 @@ async function readNickname() {
             if (fromAccounts) return fromAccounts;
         }
 
+        const account = await readAccount();
+        if (account && account.nickname) return account.nickname;
+
         const auth = await loadAuth();
         if (auth) {
             if (auth.authStateReady) await auth.authStateReady();
@@ -91,6 +94,215 @@ async function readNickname() {
 // Szukanie nicku nie może zablokować wejścia do gry
 function resolveNickname() {
     return Promise.race([readNickname(), new Promise(resolve => setTimeout(() => resolve(""), 1500))]);
+}
+
+// ===== Konta i rankedy (Quick match) =====
+// Konto: window.getPathballAccount() z kodu kont zwraca { id, nickname } (albo null, gdy nikt nie jest zalogowany;
+// może zwrócić Promise). Gdy takiej funkcji nie ma, używamy zalogowanego (nieanonimowego) konta Firebase.
+// Ranking konta leży w bazie: ranks/<id> = { rating, pending, wins, losses }, a rating to jedna liczba
+// (tier ma 100 punktów, patrz rank.js). Wyniki i awanse liczy rank.js (window.PathballRank).
+let unsubRatings = null;
+let rankScript = null;
+
+function safeKey(value) {
+    return String(value).replace(/[.#$\[\]\/]/g, "_");
+}
+
+async function readAccount() {
+    try {
+        if (typeof window.getPathballAccount === "function") {
+            const account = await window.getPathballAccount();
+            return account && account.id
+                ? { id: safeKey(account.id), nickname: cleanNickname(account.nickname) }
+                : null;
+        }
+
+        const auth = await loadAuth();
+        if (auth) {
+            if (auth.authStateReady) await auth.authStateReady();
+            const user = auth.currentUser;
+            if (user && !user.isAnonymous) return { id: safeKey(user.uid), nickname: cleanNickname(user.displayName) };
+        }
+    } catch (e) {
+        console.warn("Account lookup failed:", e);
+    }
+
+    return null;
+}
+
+function getAccount() {
+    return Promise.race([readAccount(), new Promise(resolve => setTimeout(() => resolve(null), 3000))]);
+}
+
+function loadRankLib() {
+    if (window.PathballRank) return Promise.resolve(window.PathballRank);
+
+    if (!rankScript) {
+        rankScript = new Promise(resolve => {
+            const script = document.createElement("script");
+            script.src = "rank.js";
+            script.onload = () => resolve(window.PathballRank || null);
+            script.onerror = () => resolve(null);
+            document.head.appendChild(script);
+        });
+    }
+
+    return rankScript;
+}
+
+const ranksRef = uid => ref(db, `ranks/${uid}`);
+
+async function readRating(uid) {
+    const snap = await get(ranksRef(uid));
+    const value = snap.val();
+    return value && Number.isFinite(value.rating) ? value.rating : window.PathballRank.START_RATING;
+}
+
+// Mecz porzucony w poprzedniej grze (zamknięta karta, wyjście) liczy się jako przegrana.
+// Zwraca { before, after, delta } albo null, gdy nie było niczego do rozliczenia.
+async function settlePending(uid) {
+    const lib = window.PathballRank;
+    let result = null;
+
+    await runTransaction(ranksRef(uid), cur => {
+        result = null;
+        if (!cur || !cur.pending) return cur;                  // nie zwracamy undefined (patrz heartbeat)
+
+        const delta = -lib.eloChange(cur.pending.opp, cur.pending.me);
+        const before = cur.rating || 0;
+        cur.rating = Math.max(0, before + delta);
+        cur.losses = (cur.losses || 0) + 1;
+        cur.pending = null;
+
+        result = { before, after: cur.rating, delta: cur.rating - before };
+        return cur;
+    });
+
+    return result;
+}
+
+// Początek meczu rankingowego: zapisujemy "mecz w toku" z ocenami obu graczy z tej chwili
+function beginRankedMatch(uid, matchId, oppRating) {
+    return runTransaction(ranksRef(uid), cur => {
+        cur = cur || { rating: window.PathballRank.START_RATING };
+        cur.pending = { id: matchId, me: cur.rating || 0, opp: oppRating, ts: Date.now() };
+        return cur;
+    }).catch(e => console.warn("Ranked start failed:", e));
+}
+
+// Koniec meczu: dopisujemy wynik raz (po numerze meczu). Zwraca { before, after, delta } albo null.
+async function finishRankedMatch(uid, matchId, won) {
+    const lib = window.PathballRank;
+    let result = null;
+
+    try {
+        await runTransaction(ranksRef(uid), cur => {
+            result = null;
+            if (!cur || !cur.pending || cur.pending.id !== matchId) return cur;   // już rozliczony
+
+            const p = cur.pending;
+            const change = won ? lib.eloChange(p.me, p.opp) : lib.eloChange(p.opp, p.me);
+            const before = cur.rating || 0;
+
+            cur.rating = Math.max(0, before + (won ? change : -change));
+            if (won) cur.wins = (cur.wins || 0) + 1;
+            else cur.losses = (cur.losses || 0) + 1;
+            cur.pending = null;
+
+            result = { before, after: cur.rating, delta: cur.rating - before };
+            return cur;
+        });
+    } catch (e) {
+        console.warn("Ranked result failed:", e);
+    }
+
+    return result;
+}
+
+// Mecz rankingowy w toku: obaj gracze zapisują w pokoju swoją ocenę, a gdy są obie, mecz się zaczyna
+function startRankedTracking(code, seat) {
+    const rating = online.account.rating;
+    const ratingRef = ref(db, `rooms/${code}/ratings/${seat}`);
+
+    online.ranked = {
+        uid: online.account.id, rating, oppRating: null,
+        started: false, over: false, matchId: null, ready: null
+    };
+    online.ratings = {};
+
+    onDisconnect(ratingRef).remove();
+    set(ratingRef, rating);
+
+    unsubRatings = onValue(ref(db, `rooms/${code}/ratings`), snap => {
+        if (online.room !== code || !online.ranked) return;
+
+        const data = snap.val() || {};
+        const other = 3 - online.me;
+        online.ratings = data;
+        if (Number.isFinite(data[other])) online.ranked.oppRating = data[other];
+
+        const r = online.ranked;
+        if (!r.started && !r.over && Number.isFinite(data[other]) && Number.isFinite(data[online.me])) {
+            r.started = true;
+            r.matchId = `${code}-${online.me}-${Date.now()}`;
+            r.ready = beginRankedMatch(r.uid, r.matchId, data[other]);
+        }
+    });
+}
+
+// Koniec meczu rankingowego: rozliczenie rankingu i okienko z wynikiem
+async function endRankedMatch(winnerSeat, reason) {
+    const r = online.ranked;
+    const lib = window.PathballRank;
+    if (!r || r.over || !lib) return;
+
+    r.over = true;
+    gameOver = true;                     // plansza zamrożona
+    clearTimeout(pointEndTimer);
+
+    const won = winnerSeat === online.me;
+    await r.ready;
+    const outcome = await finishRankedMatch(r.uid, r.matchId, won);
+
+    lib.showResult({
+        won,
+        reason,
+        scores: [scores[online.me - 1], scores[2 - online.me]],
+        before: lib.rankInfo(outcome ? outcome.before : r.rating),
+        after: lib.rankInfo(outcome ? outcome.after : r.rating),
+        delta: outcome ? outcome.delta : 0,
+        onNext: async () => {
+            await leaveRoom();
+            findMatch();
+        },
+        onMenu: () => backToMenu()
+    });
+}
+
+// Wyjście z meczu rankingowego w jego trakcie to przegrana
+async function forfeitIfRanked() {
+    const r = online.ranked;
+    if (!r || !r.started || r.over) return;
+
+    r.over = true;
+    await r.ready;
+    await finishRankedMatch(r.uid, r.matchId, false);
+}
+
+// Ranga w lobby: "Ranked: Gold 2 · 45 elo" albo prośba o zalogowanie
+async function showRankLine() {
+    const account = await getAccount();
+    const lib = await loadRankLib();
+    if (!lib || online.searching || online.active) return;
+
+    if (!account) {
+        lobbyStatus.textContent = "Log in to play ranked matches (Quick match).";
+        return;
+    }
+
+    const info = lib.rankInfo(await readRating(account.id));
+    if (online.searching || online.active) return;
+    lobbyStatus.textContent = `Ranked: ${info.label} · ${info.elo} elo`;
 }
 
 // Nick zapisujemy w pokoju (rooms/<kod>/names/<miejsce>), żeby widzieli go pozostali gracze
@@ -256,7 +468,10 @@ function startPump() {
         if (m.t === "reset") {
             newGame();
         } else if (m.t === "surrender") {
-            if (playerCount === 4) {
+            const ranked = online.ranked;
+            if (playerCount === 2 && ranked && ranked.started && !ranked.over) {
+                endRankedMatch(m.p === 1 ? 2 : 1, m.p === online.me ? "surrender-self" : "surrender-opponent");
+            } else if (playerCount === 4) {
                 finishPoint(0, playerName(m.p) + " surrendered and loses a point.", m.p);
             } else {
                 const winner = m.p === 1 ? 2 : 1;
@@ -346,6 +561,10 @@ async function joinRoom(code, matched) {
     touch(code);
     publishName(code, seat, nick);
 
+    // Quick match w trybach dwuosobowych to mecz rankingowy
+    online.ranked = null;
+    if (matched && online.maxPlayers === 2 && online.account) startRankedTracking(code, seat);
+
     hideLobby();
     newGame();
     updateActionButton();
@@ -397,16 +616,21 @@ function watchPlayers(code, matched) {
                 const color = COLOR_NAMES[online.me - 1];
 
                 // Nicki mogą dotrzeć chwilę po graczach: gdy sami mamy nick, czekamy na nie najwyżej ok. 1 s
-                let tries = online.nick ? 10 : 0;
+                let tries = online.nick || online.ranked ? 10 : 0;
                 const announce = () => {
                     if (online.room !== code) return;
 
                     const others = [];
                     for (let seat = 1; seat <= max; seat++) {
-                        if (seat !== online.me) others.push(playerName(seat));
+                        if (seat !== online.me) {
+                            const lib = window.PathballRank;
+                            const rating = online.ratings && online.ratings[seat];
+                            others.push(playerName(seat) + (online.ranked && lib && Number.isFinite(rating) ? " (" + lib.rankInfo(rating).label + ")" : ""));
+                        }
                     }
 
-                    if (tries-- > 0 && playerNames.filter(Boolean).length < max) {
+                    const waitingForRank = online.ranked && online.ranked.oppRating === null;
+                    if (tries-- > 0 && (playerNames.filter(Boolean).length < max || waitingForRank)) {
                         setTimeout(announce, 100);
                         return;
                     }
@@ -421,7 +645,12 @@ function watchPlayers(code, matched) {
             }
         } else if (!allHere && everyoneSeen && matched) {
             everyoneSeen = false;
-            leaveRoom().then(() => showLobby(max > 2 ? "A player left the game." : "Your opponent left the game."));
+
+            if (online.ranked && online.ranked.started && !online.ranked.over) {
+                endRankedMatch(online.me, "forfeit");      // przeciwnik opuścił mecz rankingowy: wygrywamy walkowerem
+            } else {
+                leaveRoom().then(() => showLobby(max > 2 ? "A player left the game." : "Your opponent left the game."));
+            }
         }
     });
 }
@@ -431,9 +660,41 @@ async function findMatch(message) {
     if (online.searching || online.active) return;
     if (seatsForMode(gameMode) > 2) return findMatchGroup(message);
     if (!message) message = "Searching for an opponent…";
+
+    // Quick match to rankedy: wymagają zalogowanego konta (i biblioteki rang)
+    online.searching = true;
+    showLobby("Checking your account…", true);
+    const account = await getAccount();
+    const lib = await loadRankLib();
+    if (!online.searching) return;                       // anulowano w międzyczasie
+
+    if (!account || !lib) {
+        online.searching = false;
+        showLobby(lib ? "Log in to play ranked matches." : "Ranked is unavailable right now.");
+        return;
+    }
+
+    // Mecz porzucony poprzednio liczy się jako przegrana
+    try {
+        const abandoned = await settlePending(account.id);
+        if (abandoned) {
+            alert(`You left your last ranked match: ${abandoned.delta} elo (${lib.rankInfo(abandoned.after).label}).`);
+        }
+
+        online.account = { id: account.id, nickname: account.nickname, rating: await readRating(account.id) };
+    } catch (e) {
+        console.warn("Rank lookup failed:", e);
+        online.searching = false;
+        showLobby("Couldn't load your rank. Try again.");
+        return;
+    }
+
+    if (!online.searching) return;
+
+    const info = lib.rankInfo(online.account.rating);
+    message = `Ranked · ${info.label} (${info.elo} elo) — ${message}`;
     cleanupStaleRooms();
 
-    online.searching = true;
     const myId = push(ref(db, MATCHES_PATH)).key;   // sam klucz, nic nie zapisuje
     myIds.add(myId);
     mm.id = myId;
@@ -684,6 +945,7 @@ async function playPrivate(code) {
 
 window.playOnline = function () {
     showLobby();
+    showRankLine();
 };
 
 // Quick match i tworzenie pokoju: najpierw wybór trybu (Cancel zostawia lobby bez zmian)
@@ -728,6 +990,11 @@ async function leaveRoom() {
     unsubMoves = unsubPlayers = null;
     if (unsubNames) unsubNames();
     unsubNames = null;
+    if (unsubRatings) unsubRatings();
+    unsubRatings = null;
+    online.ranked = null;
+    online.account = null;
+    online.ratings = {};
     online.nick = "";
     clearInterval(pump);
     hideRoomCode();
@@ -737,6 +1004,8 @@ async function leaveRoom() {
     onDisconnect(ref(db, `rooms/${room}/players/${seat}`)).cancel();
     onDisconnect(ref(db, `rooms/${room}/names/${seat}`)).cancel();
     set(ref(db, `rooms/${room}/names/${seat}`), null);
+    onDisconnect(ref(db, `rooms/${room}/ratings/${seat}`)).cancel();
+    set(ref(db, `rooms/${room}/ratings/${seat}`), null);
 
     try {
         // Zwolnij swoje miejsce; jeśli to był ostatni gracz, usuń cały pokój
@@ -751,7 +1020,19 @@ async function leaveRoom() {
     }
 }
 
+// Wywoływane przez script.js po każdym punkcie: gdy ktoś ma już komplet punktów, kończy się mecz rankingowy
+online.pointFinished = () => {
+    const r = online.ranked;
+    const lib = window.PathballRank;
+    if (!r || !r.started || r.over || !lib || playerCount !== 2) return false;
+    if (scores[0] < lib.RANKED_TARGET && scores[1] < lib.RANKED_TARGET) return false;
+
+    endRankedMatch(scores[0] >= lib.RANKED_TARGET ? 1 : 2, "points");
+    return true;
+};
+
 online.leave = async () => {
     if (online.searching) await stopSearch();
+    await forfeitIfRanked();
     await leaveRoom();
 };
