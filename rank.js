@@ -9,7 +9,7 @@
     const POINTS_PER_TIER = 100;                              // 0-99 "elo" w tierze, od 100 awans
     const MAX_TIER_INDEX = RANKS.length * TIERS_PER_RANK - 1;  // 14 = Diamond 3 (najwyższy tier)
     const START_RATING = 0;                                   // nowe konto zaczyna od Bronze 1, 0 elo
-    const RANKED_TARGET = 3;                                  // mecz rankingowy trwa do 3 punktów
+    const RANKED_TARGET = 1;                                  // mecz rankingowy trwa do 3 punktów
 
     // Siła zmian: K = 40 daje +/-20 przy równych rywalach, a zakres jest ograniczony do 5-40
     const K = 40;
