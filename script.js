@@ -169,12 +169,12 @@ const COLORS = {
 };
 const COLOR_NAMES = ["blue", "red", "green", "yellow"];
 
-// Nicki graczy w grze online (ustawia je online.js). Bez nicku obowiązuje "Player N".
+// Nicki graczy w grze online (ustawia je online.js). Goście są anonimowi.
 let playerNames = [];
 
 function playerName(player) {
     const name = playerNames[player - 1];
-    return name ? name : "Player " + player;
+    return name ? name : (window.online && window.online.active ? "Anonymous" : "Player " + player);
 }
 
 function applyGameOrientation() {

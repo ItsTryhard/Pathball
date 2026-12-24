@@ -53,27 +53,22 @@
             letter-spacing: 0.08em;
         }
 
-        .pitchSizeChips {
+        .pitchSizeSliderRow {
             display: flex;
-            flex-wrap: wrap;
-            justify-content: center;
-            gap: 8px;
+            align-items: center;
+            gap: 12px;
         }
 
-        .pitchSizeCard button.pitchSizeChip {
-            display: inline-block;
-            width: auto;
-            min-width: 52px;
-            margin: 0;
-            padding: 11px 14px;
-            border: 1px solid rgba(148, 163, 184, 0.25);
-            background: rgba(148, 163, 184, 0.1);
-            box-shadow: none;
+        .pitchSizeSlider {
+            flex: 1;
+            min-width: 0;
+            accent-color: #3b82f6;
         }
 
-        .pitchSizeCard button.pitchSizeChip.selected {
-            border-color: #3b82f6;
-            background: rgba(37, 99, 235, 0.35);
+        .pitchSizeSliderValue {
+            min-width: 2ch;
+            color: #f8fafc;
+            font-weight: 800;
         }
 
         .pitchSizeSummary {
@@ -135,12 +130,13 @@
 
         const summary = text("div", "pitchSizeSummary", "");
         const note = text("p", "pitchSizeNote", "");
-        const chips = [];
+        const sliders = [];
 
         function refresh() {
-            for (const chip of chips) {
-                const selected = chip.axis === "cols" ? chip.value === state.cols : chip.value === state.rows;
-                chip.element.className = "pitchSizeChip" + (selected ? " selected" : "");
+            for (const slider of sliders) {
+                const index = slider.values.indexOf(state[slider.axis]);
+                slider.element.value = String(index < 0 ? 0 : index);
+                slider.valueElement.textContent = String(state[slider.axis]);
             }
 
             summary.textContent = state.cols + " × " + state.rows;
@@ -150,23 +146,32 @@
         }
 
         function row(label, axis, values) {
-            const box = document.createElement("div");
-            box.className = "pitchSizeChips";
+            const id = "pitchSize" + axis;
+            const labelElement = text("label", "pitchSizeLabel", label);
+            labelElement.htmlFor = id;
 
-            for (const value of values) {
-                const element = document.createElement("button");
-                element.className = "pitchSizeChip";
-                element.textContent = String(value);
-                element.onclick = () => {
-                    state[axis] = value;
-                    refresh();
-                };
+            const slider = document.createElement("input");
+            slider.className = "pitchSizeSlider";
+            slider.id = id;
+            slider.type = "range";
+            slider.min = "0";
+            slider.max = String(values.length - 1);
+            slider.step = "1";
+            slider.setAttribute("aria-label", label + " in points");
 
-                chips.push({ axis, value, element });
-                box.appendChild(element);
-            }
+            const valueElement = text("output", "pitchSizeSliderValue", "");
+            valueElement.htmlFor = id;
+            slider.oninput = () => {
+                state[axis] = values[Number(slider.value)];
+                refresh();
+            };
 
-            return [text("div", "pitchSizeLabel", label), box];
+            sliders.push({ axis, values, element: slider, valueElement });
+            const sliderRow = document.createElement("div");
+            sliderRow.className = "pitchSizeSliderRow";
+            sliderRow.append(slider, valueElement);
+
+            return [labelElement, sliderRow];
         }
 
         const start = text("button", "pitchSizeAction pitchSizeStart", "Start");

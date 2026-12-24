@@ -48,7 +48,7 @@ const serverNow = () => Date.now() + serverOffset;
 
 // ===== Nicki graczy =====
 // Nick zalogowanego gracza pochodzi z funkcji window.getPathballNickname() (tekst albo Promise) z kodu kont,
-// a gdy jej nie ma, z nazwy wyświetlanej konta Firebase. Bez nicku gracz jest "Player N".
+// a gdy jej nie ma, z nazwy wyświetlanej konta Firebase. Gracze bez konta są "Anonymous".
 let unsubNames = null;
 let authPromise = null;
 
