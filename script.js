@@ -374,10 +374,16 @@ function loadGame() {
 }
 
 function initializeGame() {
+    if (isFriendGame()) {
+        updateActionButton();
+        draw();
+        chooseGameMode(false, newGame);
+        return;
+    }
+
     if (loadGame()) return;
 
-    if (isFriendGame() || window.bot) {
-        // Nowa gra z przyjacielem albo z botem: najpierw wybór trybu
+    if (window.bot) {
         updateActionButton();
         draw();
         chooseGameMode(false, newGame);
