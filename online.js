@@ -658,7 +658,7 @@ function watchPlayers(code, matched) {
 // ===== Kolejka =====
 async function findMatch(message) {
     if (online.searching || online.active) return;
-    if (seatsForMode(gameMode) > 2) return findMatchGroup(message);
+    setGameMode("normal");   // rankedy: tylko zwykły tryb
     if (!message) message = "Searching for an opponent…";
 
     // Quick match to rankedy: wymagają zalogowanego konta (i biblioteki rang)
@@ -949,7 +949,10 @@ window.playOnline = function () {
 };
 
 // Quick match i tworzenie pokoju: najpierw wybór trybu (Cancel zostawia lobby bez zmian)
-document.getElementById("lobbyQuick").onclick = () => chooseGameMode(true, () => findMatch());
+document.getElementById("lobbyQuick").onclick = () => {
+    setGameMode("normal");
+    findMatch();
+};
 document.getElementById("lobbyCreate").onclick = () => chooseGameMode(true, () => playPrivate(""));
 document.getElementById("lobbyJoin").onclick = () => {
     const code = (prompt("Room code:") || "").trim();
