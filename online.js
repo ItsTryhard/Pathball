@@ -296,7 +296,7 @@ async function showRankLine() {
     if (!lib || online.searching || online.active) return;
 
     if (!account) {
-        lobbyStatus.textContent = "Log in to play ranked matches (Quick match).";
+        lobbyStatus.textContent = "Log in to play ranked matches.";
         return;
     }
 
