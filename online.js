@@ -279,6 +279,28 @@ async function endRankedMatch(winnerSeat, reason) {
     });
 }
 
+// Obaj gracze zniknęli z pokoju naraz: nikt nie wygrywa, mecz kończy się bez zmiany rankingu
+async function cancelRankedMatch() {
+    const r = online.ranked;
+    if (!r || r.over) return;
+
+    r.over = true;
+    await r.ready;
+
+    try {
+        await runTransaction(ranksRef(r.uid), cur => {
+            if (!cur || !cur.pending || cur.pending.id !== r.matchId) return cur;
+            cur.pending = null;
+            return cur;
+        });
+    } catch (e) {
+        console.warn("Ranked cancel failed:", e);
+    }
+
+    await leaveRoom();
+    showLobby("The ranked match was cancelled: nobody was left in the room.");
+}
+
 // Wyjście z meczu rankingowego w jego trakcie to przegrana
 async function forfeitIfRanked() {
     const r = online.ranked;
@@ -645,9 +667,21 @@ function watchPlayers(code, matched) {
             }
         } else if (!allHere && everyoneSeen && matched) {
             everyoneSeen = false;
+            const ranked = online.ranked;
 
-            if (online.ranked && online.ranked.started && !online.ranked.over) {
-                endRankedMatch(online.me, "forfeit");      // przeciwnik opuścił mecz rankingowy: wygrywamy walkowerem
+            if (ranked && ranked.over) {
+                // mecz rankingowy jest już rozstrzygnięty (wynik widać w okienku): wyjście rywala nic nie zmienia
+            } else if (ranked && ranked.started) {
+                const iAmHere = Boolean(players[online.me]);
+                const opponentHere = Boolean(players[3 - online.me]);
+
+                if (iAmHere && !opponentHere) {
+                    endRankedMatch(online.me, "forfeit");              // przeciwnik opuścił mecz: wygrywamy walkowerem
+                } else if (!iAmHere && opponentHere) {
+                    endRankedMatch(3 - online.me, "disconnected");     // to nas nie ma w pokoju: przegrywamy
+                } else {
+                    cancelRankedMatch();                               // nikogo nie ma w pokoju: mecz bez wyniku
+                }
             } else {
                 leaveRoom().then(() => showLobby(max > 2 ? "A player left the game." : "Your opponent left the game."));
             }
