@@ -123,7 +123,8 @@
         points: "First to " + RANKED_TARGET + " points",
         "surrender-self": "You surrendered",
         "surrender-opponent": "Your opponent surrendered",
-        forfeit: "Your opponent left the match"
+        forfeit: "Your opponent left the match",
+        disconnected: "You were disconnected from the match"
     };
 
     // won: czy wygraliśmy, reason: patrz REASONS, scores: wynik meczu, before/after: rankInfo przed i po,
