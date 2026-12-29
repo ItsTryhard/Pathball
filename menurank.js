@@ -190,5 +190,11 @@
         api.render(lib.rankInfo(rating === null ? lib.START_RATING : rating));
     };
 
-    api.refresh();
+    // Start po wczytaniu strony (żeby menu już istniało); setTimeout daje też możliwość podmiany api w testach
+    function start() {
+        setTimeout(() => api.refresh(), 0);
+    }
+
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+    else start();
 })();
